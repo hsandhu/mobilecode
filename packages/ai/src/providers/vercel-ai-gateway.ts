@@ -3,6 +3,7 @@ import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { OpenAIDecisions } from "../protocols/openai-decisions.js"
+import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { OpenAIImages, type OpenAIImageSizing } from "../protocols/openai-images.js"
 import { XAIImages } from "../protocols/xai-images.js"
 import { ProviderShared } from "../protocols/shared.js"
@@ -15,6 +16,7 @@ import { Framing } from "../route/framing.js"
 import { MediaRoute } from "../route/media.js"
 import type { Protocol } from "../route/protocol.js"
 import {
+  mergeTransport,
   type LLMRequest,
   ModelID,
   ProviderID,
@@ -185,7 +187,7 @@ const route = <Body, Event, State>(input: {
     endpoint: Endpoint.path(input.path, { baseURL }),
     framing: input.framing,
     headers: ({ request }): Record<string, string> =>
-      request.promptCacheKey ? { "x-session-affinity": request.promptCacheKey } : {},
+      request.affinity ? { "x-session-affinity": request.affinity } : {},
     options: input.options,
   })
 
@@ -195,7 +197,7 @@ const messagesRoute = route({
   api: "messages",
   path: "/messages",
   framing: AnthropicMessages.framing,
-  options: { headers: { "anthropic-version": "2023-06-01" } },
+  options: { http: { headers: { "anthropic-version": "2023-06-01" } } },
 })
 const responsesRoute = route({
   id: "vercel-ai-gateway-responses",
@@ -250,16 +252,24 @@ export const configure = (input: Config = {}) => {
     provider: id,
     endpoint: { baseURL: configured.endpoint.baseURL },
     auth: configured.auth,
-    headers: input.headers,
-    http: input.http,
+    ...mergeTransport(input),
   })
   const decision = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
     decisionRoute.model({ id: modelID, providerOptions })
-  return { id, model, messages, responses, chat, image, decision, configure }
+  const embeddingRoute = OpenAIEmbeddings.route.with({
+    provider: id,
+    endpoint: { baseURL: configured.endpoint.baseURL },
+    auth: configured.auth,
+    ...mergeTransport(input),
+  })
+  const embedding = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
+    embeddingRoute.model({ id: modelID, providerOptions })
+  return { id, model, messages, responses, chat, image, decision, embedding, configure }
 }
 
 export const provider = configure()
 export const decision = provider.decision
+export const embedding = provider.embedding
 export const messages = provider.messages
 export const responses = provider.responses
 export const chat = provider.chat
@@ -280,6 +290,11 @@ export const imageModel = (modelID: string, settings?: Settings) => {
 export const decisionModel = (modelID: string, settings?: Settings) => {
   const input = toConfig(settings)
   return configure(input).decision(modelID, input.providerOptions)
+}
+
+export const embeddingModel = (modelID: string, settings?: Settings) => {
+  const input = toConfig(settings)
+  return configure(input).embedding(modelID, input.providerOptions)
 }
 
 export * as VercelAIGateway from "./vercel-ai-gateway.js"

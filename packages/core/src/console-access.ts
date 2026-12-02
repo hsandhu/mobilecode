@@ -1,21 +1,8 @@
 export * as ConsoleAccess from "./console-access.js"
 
-import { Context, Layer } from "effect"
-import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Effect, Option, type Schema } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse, type HttpMethod } from "effect/http"
 import type { Credential } from "./credential.js"
-
-/**
- * How the host keeps a connected Console's config fresh. `poll` re-checks it every minute in the background; without
- * it, the config refreshes only when a prompt starts, so a host that suspends between prompts stays idle.
- */
-export const Options = Context.Reference<{ readonly poll: boolean }>("@opencode/ConsoleAccess/Options", {
-  defaultValue: () => ({ poll: true }),
-})
-
-export const configured = (options?: { readonly poll?: boolean }) =>
-  makeGlobalNode({ service: Options, layer: Layer.succeed(Options, { poll: options?.poll ?? true }), deps: [] })
-
-export const node = configured()
 
 export const defaultServer = "https://opencode.ai/console"
 
@@ -34,4 +21,37 @@ export function headers(value: Credential.Key | Credential.OAuth): Record<string
     authorization: `Bearer ${value.type === "oauth" ? value.access : value.key}`,
     ...(typeof orgID === "string" ? { "x-org-id": orgID } : {}),
   }
+}
+
+/**
+ * Sends one request to Console, scoped so a response whose body is never read (404, errors) is released by the
+ * caller's scope instead of a GC-time abort.
+ */
+export function request(
+  http: HttpClient.HttpClient,
+  input: {
+    readonly url: string
+    readonly headers: Record<string, string>
+    readonly method?: HttpMethod.HttpMethod
+    /** A `Uint8Array` uploads as bytes, anything else as JSON. */
+    readonly body?: Uint8Array | object
+  },
+) {
+  const base = HttpClientRequest.make(input.method ?? "GET")(input.url).pipe(
+    HttpClientRequest.acceptJson,
+    HttpClientRequest.setHeaders(input.headers),
+  )
+  const body = input.body
+  return HttpClient.withScope(http).execute(
+    body === undefined
+      ? base
+      : body instanceof Uint8Array
+        ? HttpClientRequest.bodyUint8Array(base, body, "application/octet-stream")
+        : HttpClientRequest.bodyJsonUnsafe(base, body),
+  )
+}
+
+/** The refusal Console answered with, when it sent a readable one. */
+export function problem<S extends Schema.Constraint>(response: HttpClientResponse.HttpClientResponse, schema: S) {
+  return HttpClientResponse.schemaBodyJson(schema)(response).pipe(Effect.option, Effect.map(Option.getOrUndefined))
 }

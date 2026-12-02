@@ -1,5 +1,4 @@
 import { Integration } from "@opencode/core/integration"
-import { Plugin } from "@opencode/core/plugin"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Api } from "../api"
@@ -53,8 +52,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
     return handlers
       .handle(
         "integration.list",
-        Effect.fn(function* () {
-          yield* Plugin.awaitActivation
+        Effect.fnUntraced(function* () {
           const service = yield* Integration.Service
           const current = yield* statements()
           return yield* response(
@@ -74,7 +72,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.get",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
           const integration = yield* service.get(ctx.params.integrationID)
           if (!integration)
@@ -87,7 +85,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.wellknown.add",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const wellknown = yield* WellKnown.Service
           const integration = yield* Integration.Service
           // Well-known sources are integrations keyed by their origin as entered.
@@ -105,7 +103,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.connect.key",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* requireConnectable(ctx.params.integrationID)
           const service = yield* Integration.Service
           if (!(yield* service.get(ctx.params.integrationID)))
@@ -126,7 +124,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.connect.external",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* requireConnectable(ctx.params.integrationID)
           const service = yield* Integration.Service
           if (!(yield* service.get(ctx.params.integrationID)))
@@ -147,7 +145,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.oauth.connect",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* requireConnectable(ctx.params.integrationID)
           const service = yield* Integration.Service
           return yield* response(
@@ -164,7 +162,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.oauth.status",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
           if (!(yield* service.get(ctx.params.integrationID)))
             return yield* new IntegrationNotFoundError({
@@ -192,7 +190,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.oauth.complete",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
           if (!(yield* service.get(ctx.params.integrationID)))
             return yield* new IntegrationNotFoundError({
@@ -232,7 +230,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.oauth.cancel",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
           yield* service.oauth.cancel({
             integrationID: ctx.params.integrationID,
@@ -243,7 +241,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.command.connect",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* requireConnectable(ctx.params.integrationID)
           const service = yield* Integration.Service
           const integration = yield* service.get(ctx.params.integrationID)
@@ -271,7 +269,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.command.status",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
           if (!(yield* service.get(ctx.params.integrationID)))
             return yield* new IntegrationNotFoundError({
@@ -299,7 +297,7 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       )
       .handle(
         "integration.command.cancel",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
           yield* service.command.cancel({
             integrationID: ctx.params.integrationID,

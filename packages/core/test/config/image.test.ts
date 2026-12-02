@@ -1,11 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
-import { ConfigImagePlugin } from "@opencode/core/config/plugin/image"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Image } from "@opencode/core/image"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info, type Entry } from "@opencode/schema/config"
 import { Effect, Layer, Schema, Stream } from "effect"
 import { waitUntil } from "../lib/eventually"
@@ -21,14 +21,14 @@ const content = {
   mime: "image/png",
 }
 
-describe("ConfigImagePlugin.Plugin", () => {
+describe("ConfigObservers.image", () => {
   it.live("merges image limits and reloads changed config", () =>
     Effect.gen(function* () {
       const image = yield* Image.Service
       const bus = yield* Bus.Service
       const config = yield* Config.Test
       const plugins = yield* Plugin.Service
-      yield* ConfigImagePlugin.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+      yield* ConfigObservers.image.effect(yield* PluginHost.make(plugins, "test"))
 
       expect(yield* limits(image)).toEqual({ maxWidth: 1_200, maxHeight: 900, maxBytes: 1 })
 
@@ -49,25 +49,19 @@ describe("ConfigImagePlugin.Plugin", () => {
     ),
   )
 
-  it.live("reads the config current when the image service reloads", () =>
+  it.live("refetches config after subscribing to updates", () =>
     Effect.gen(function* () {
       const image = yield* Image.Service
       const plugins = yield* Plugin.Service
-      const current = { width: 1_200 }
-      const read = () => [document({ max_width: current.width, max_base64_bytes: 1 })]
+      let reads = 0
       const config = Config.Service.of({
-        entries: () => Effect.sync(read),
-        snapshot: read,
+        entries: () => Effect.sync(() => [document({ max_width: reads++ === 0 ? 1_200 : 700, max_base64_bytes: 1 })]),
         changes: () => Stream.empty,
       })
-      yield* ConfigImagePlugin.Plugin.effect(yield* PluginHost.make(plugins, "test")).pipe(
+      yield* ConfigObservers.image.effect(yield* PluginHost.make(plugins, "test")).pipe(
         Effect.provideService(Config.Service, config),
       )
-      expect(yield* limits(image)).toEqual({ maxWidth: 1_200, maxHeight: 2_000, maxBytes: 1 })
 
-      // No `config.updated` yet: a reload for another reason already sees the change.
-      current.width = 700
-      yield* image.reload()
       expect(yield* limits(image)).toEqual({ maxWidth: 700, maxHeight: 2_000, maxBytes: 1 })
     }),
   )

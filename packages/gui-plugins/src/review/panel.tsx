@@ -11,6 +11,7 @@ import {
   type SessionReviewExpandMode,
 } from "@opencode/session-ui/v2/session-review-v2"
 import { SessionReviewFilePreviewV2 } from "@opencode/session-ui/v2/session-review-file-preview-v2"
+import type { LineCommentSendAction } from "@opencode/session-ui/v2/line-comment-annotations-v2"
 import { DiffChanges } from "@opencode/ui/diff-changes"
 import type {
   SessionReviewComment,
@@ -89,6 +90,7 @@ type ReviewPanelProps = {
   onLineCommentUpdate?: (comment: SessionReviewCommentUpdate) => void
   onLineCommentDelete?: (comment: SessionReviewCommentDelete) => void
   lineCommentActions?: SessionReviewCommentActions
+  lineCommentSend?: LineCommentSendAction
   comments?: SessionReviewComment[]
   focusedComment?: SessionReviewFocus | null
   onFocusedCommentChange?: (focus: SessionReviewFocus | null) => void
@@ -133,6 +135,7 @@ export default function ReviewPanelContent(props: {
       onLineCommentUpdate={props.review.comments.update}
       onLineCommentDelete={props.review.comments.remove}
       lineCommentActions={props.review.comments.actions()}
+      lineCommentSend={props.review.comments.send()}
       comments={props.review.comments.all()}
       focusedComment={props.review.comments.focus()}
       onFocusedCommentChange={props.review.comments.changeFocus}
@@ -148,6 +151,12 @@ function ReviewPanel(props: ReviewPanelProps) {
 
     return live.status === "active" ? live.value : undefined
   }
+
+  const openInButton = () => (
+    <Show when={openIn()}>
+      {(openIn) => <Dynamic component={openIn().Button} screen={props.screen} session={props.session} />}
+    </Show>
+  )
 
   const diffs = () => props.diffs
 
@@ -310,14 +319,12 @@ function ReviewPanel(props: ReviewPanelProps) {
       stats={<DiffChanges changes={diffs()} />}
       empty={props.empty}
       sidebarOpen={props.state.sidebar.opened()}
+      sidebarSide={props.state.sidebar.side()}
+      onSidebarSideChange={props.state.sidebar.move}
       sidebarToggle={
         <SessionReviewV2SidebarToggle opened={props.state.sidebar.opened()} onToggle={props.state.sidebar.toggle} />
       }
-      toolbarAction={
-        <Show when={openIn()}>
-          {(openIn) => <Dynamic component={openIn().Button} screen={props.screen} session={props.session} />}
-        </Show>
-      }
+      toolbarAction={openInButton()}
       sidebar={
         // Always mounted: the sidebar header hosts the changes-mode dropdown,
         // which must stay reachable when the current mode has zero diffs.
@@ -334,6 +341,8 @@ function ReviewPanel(props: ReviewPanelProps) {
           kinds={treeKinds()}
           folderLabels={props.folderLabels}
           activeDiff={activeDiff()}
+          // Without diffs, the preview has no header while the tree is open.
+          actions={diffs().length === 0 ? openInButton() : undefined}
         />
       }
       activeFile={activeDiff()}
@@ -362,6 +371,7 @@ function ReviewPanel(props: ReviewPanelProps) {
                   onLineCommentUpdate={props.onLineCommentUpdate}
                   onLineCommentDelete={props.onLineCommentDelete}
                   lineCommentActions={props.lineCommentActions}
+                  lineCommentSend={props.lineCommentSend}
                   comments={props.comments}
                   focusedComment={props.focusedComment}
                   onFocusedCommentChange={props.onFocusedCommentChange}
@@ -388,6 +398,7 @@ function ReviewPanelSidebar(props: {
   kinds: ReturnType<typeof reviewDiffKinds>
   folderLabels?: ReadonlyMap<string, string>
   activeDiff: string | undefined
+  actions?: JSX.Element
 }) {
   const ctx = usePlugin<typeof Review>()
 
@@ -424,8 +435,10 @@ function ReviewPanelSidebar(props: {
     <SessionReviewV2Sidebar
       open={props.state.sidebar.opened()}
       transition={props.state.sidebar.transition()}
+      side={props.state.sidebar.side()}
       title={props.title}
       stats={<DiffChanges changes={props.diffs} />}
+      actions={props.actions}
       filter={props.state.filter()}
       onFilterChange={props.state.setFilter}
       onFilterKeyDown={onFilterKeyDown}
@@ -446,6 +459,12 @@ function ReviewPanelSidebar(props: {
         </Match>
         <Match when={props.status === "error"}>
           <div class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("load.failed")}</div>
+        </Match>
+        <Match when={!props.diffs.length}>
+          <div role="status" class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("sidebar.noChanges")}</div>
+        </Match>
+        <Match when={!views()}>
+          <div role="status" class="px-2 py-2 text-12-regular text-text-weak">{ctx.t("sidebar.unavailable")}</div>
         </Match>
         <Match when={true}>
           <Show

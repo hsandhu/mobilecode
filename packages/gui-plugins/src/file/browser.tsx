@@ -29,6 +29,7 @@ import {
 } from "@opencode/plugin/gui"
 import { current, useShared } from "./context"
 import SessionFileList, { applyFileListKeyDown } from "./list"
+import OpenInAppButton, { useOpenInApp } from "./open-in-app"
 import { fileTabPath, isFileTab } from "./path"
 import PierreFileTree from "./pierre-tree"
 import {
@@ -70,6 +71,19 @@ export function SessionFileBrowserTab(props: {
   const setExplicitHighlight = (value: string) => setStore("explicitHighlight", value)
   const sidebarOpened = () => props.placeholder || props.state.opened()
   const query = createMemo(() => filter().trim())
+
+  const openIn = ctx.desktop
+    ? useOpenInApp({
+        get session() {
+          return props.session
+        },
+        path: () => file.root,
+      })
+    : undefined
+
+  // A file tab's header ends with "Open in": the tree's header while the tree is open, else the preview's.
+  const openInShown = () => !props.mobile && !props.placeholder && !!file.root && !!openIn?.canOpen()
+  const openInButton = () => <OpenInAppButton session={props.session} screen={props.screen} />
 
   // The filter's search. It asks the server directly: the screen's search reads a failure as no results.
   const [searchState, setSearchState] = createSignal<FileSearchState>(INITIAL_FILE_SEARCH_STATE)
@@ -226,7 +240,10 @@ export function SessionFileBrowserTab(props: {
     <SessionFilePanelV2
       toolbar={!props.mobile && !props.placeholder && !sidebarOpened()}
       toolbarStart={<span class="truncate font-[530]">{title()}</span>}
+      toolbarEnd={openInShown() ? openInButton() : undefined}
       sidebarCollapsed={!sidebarOpened()}
+      sidebarSide={props.mobile ? undefined : props.state.side()}
+      onSidebarSideChange={props.mobile ? undefined : props.state.move}
       sidebarToggleGap={10}
       sidebarToggle={
         props.mobile ? undefined : (
@@ -241,7 +258,9 @@ export function SessionFileBrowserTab(props: {
         <SessionReviewV2Sidebar
           open={sidebarOpened()}
           transition={props.state.transition()}
+          side={props.mobile ? undefined : props.state.side()}
           title={<span class="truncate font-[530]">{title()}</span>}
+          actions={openInShown() ? openInButton() : undefined}
           filter={filter()}
           onFilterChange={setFilter}
           onFilterKeyDown={onFilterKeyDown}
@@ -378,7 +397,7 @@ function SessionFileViews(props: {
             <Show when={props.placeholder}>
               <SessionFilePanelV2Empty>
                 <div class="flex flex-col items-center gap-2 text-center text-text-weak">
-                  <Icon name="file-tree" size="large" class="mb-2" />
+                  <Icon name="folder" size="large" class="mb-2" />
                   <div class="text-[13px] font-medium leading-[13px] text-text-strong">{ctx.t("command.open")}</div>
                   <div class="h-5 text-13-regular leading-5">{ctx.t("selectToOpen")}</div>
                 </div>

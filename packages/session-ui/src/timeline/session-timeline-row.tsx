@@ -15,6 +15,7 @@ import {
   createComputed,
   createEffect,
   createMemo,
+  createSignal,
   onCleanup,
   untrack,
   type Accessor,
@@ -44,12 +45,24 @@ import {
   SessionCompactionMessage,
   SessionCompactionQueued,
 } from "../message/message-content"
-import { taskAgentName, ToolRegistry, type ContextGroupPart } from "../tools/tool-renderer"
+import {
+  FileChangeRuns,
+  fileRuns,
+  runDisclosureKey,
+  ScriptChanges,
+  ScriptOutputProvider,
+  taskAgentName,
+  ToolRegistry,
+  type ContextGroupPart,
+  type ScriptOutputPlacement,
+} from "../tools/tool-renderer"
 import { GenericTool } from "../components/basic-tool"
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
-import { timelineCategory, type TimelineDetail } from "./detail"
-import { currentToolFailed } from "../message/current-tool-state"
+import type { TimelineDetail } from "./detail"
+import { scriptFileFact, type FileFact } from "./facts"
+import { scriptOutputLayout } from "./script-output"
+import { diffOpens, placeContent } from "./place"
 import { userMessageRuns, userRunSpring } from "./user-runs"
 import { attached } from "../components/message-file"
 import {
@@ -65,6 +78,7 @@ import {
   DISPOSED_STEER_ARRIVAL_EVENT,
   INITIAL_STEER_ARRIVAL_STATE,
   shouldGrowUserMessage,
+  shouldSnapUserRun,
   transitionSteerArrival,
 } from "./steer-arrival-machine"
 
@@ -184,6 +198,7 @@ export function createSessionTimelineRowRenderer(input: {
 
   const noRows: readonly TimelineRow.TimelineRow[] = []
   const arrivalSync = { type: "sync" as const, sessionID: "", rows: noRows, busy: false }
+  const arrivalGrown = { type: "grown" as const, messageID: "" }
 
   const syncArrivals = () => {
     const sessionID = input.sessionID()
@@ -214,6 +229,70 @@ export function createSessionTimelineRowRenderer(input: {
 
       return true
     })
+
+  const grown = (messageID: string) => {
+    arrivalGrown.messageID = messageID
+    arrivals = transitionSteerArrival(arrivals, arrivalGrown)
+  }
+
+  // A run's gaps and meta lines snap while a steer arrives, because the arriving row grows in. Any other change, such
+  // as a steer delivered into the run above, springs every gap and meta line together, so the bubbles below hold still.
+  // Springs read this on every frame, so it holds for exactly as long as the grow runs.
+  const runSnaps = () =>
+    untrack(() => {
+      syncArrivals()
+
+      return shouldSnapUserRun(arrivals)
+    })
+
+  // The newest delivered prompt; reverting it undoes the last turn, so its menu calls the action Undo.
+  const latestSent = createMemo(
+    () =>
+      [...input.projection.messageByID().values()].findLast(
+        (message) => message.type === "user" && input.actions?.pending?.status(message.id) === undefined,
+      )?.id,
+  )
+
+  // Hovering a run's bubbles, or the gaps between them, shows the meta line its last bubble carries. Each bubble's
+  // body bridges the gaps to its neighbors, so moving between bubbles never hides the line, and an open menu keeps it
+  // while the pointer is on the menu.
+  const [hoveredMessage, setHoveredMessage] = createSignal<string>()
+  const [menuMessage, setMenuMessage] = createSignal<string>()
+
+  const runEnds = createMemo(() => {
+    const ends = new Map<string, string>()
+    const group: string[] = []
+    input.projection.rows().forEach((row) => {
+      if (!Predicate.isTagged(row, "UserMessage")) return
+      group.push(row.userMessageID)
+
+      if (runs().get(row.userMessageID)?.below) return
+      group.splice(0).forEach((id) => ends.set(id, row.userMessageID))
+    })
+
+    return ends
+  })
+
+  const runHovered = (messageID: string) => {
+    const ends = runEnds()
+
+    return [hoveredMessage(), menuMessage()].some((id) => !!id && ends.get(id) === messageID)
+  }
+
+  const bubble = (target: EventTarget | null) =>
+    target instanceof Element ? target.closest('[data-slot="user-message-body"]') : null
+
+  const hoverZone = (messageID: string) => ({
+    onPointerOver: (event: PointerEvent) => {
+      if (bubble(event.target)) setHoveredMessage(messageID)
+    },
+    onPointerOut: (event: PointerEvent) => {
+      const next = bubble(event.relatedTarget)
+
+      if (next && event.currentTarget instanceof Element && event.currentTarget.contains(next)) return
+      setHoveredMessage((current) => (current === messageID ? undefined : current))
+    },
+  })
 
   const run = (messageID: string) =>
     createMemo(() => runs().get(messageID), undefined, {
@@ -254,6 +333,10 @@ export function createSessionTimelineRowRenderer(input: {
         )?.id
       : undefined
   }
+
+  const latestCopyTurn = createMemo(() =>
+    Array.from(input.projection.assistantMessagesByParent().keys()).findLast((id) => !!copyContentID(id)),
+  )
 
   const padding = () => input.padding?.() ?? "px-4 md:px-6"
 
@@ -314,6 +397,29 @@ export function createSessionTimelineRowRenderer(input: {
               },
             ]
 
+          const script =
+            message?.type === "assistant" ? scriptFileFact(message.content, ref.messageID, ref.partID) : undefined
+
+          if (script)
+            return [
+              {
+                type: "file",
+                id: ref.partID,
+                file: script,
+                render: () => (
+                  <ScriptChanges
+                    files={[script]}
+                    render={ToolRegistry.render("patch") ?? GenericTool}
+                    fileOpen={(path) =>
+                      input.disclosure.value(`patch:${path}`) ?? input.timelineDetail?.().edit.details === "expanded"
+                    }
+                    onFileOpenChange={(path, open) => input.disclosure.set(`patch:${path}`, open)}
+                    onSizeChange={onSizeChange}
+                  />
+                ),
+              },
+            ]
+
           if (ref.messageID !== ref.partID || !message) return []
 
           if (message.type === "shell")
@@ -358,7 +464,7 @@ export function createSessionTimelineRowRenderer(input: {
             toolOpen={(id) => input.disclosure.value(`${row().group.key}:tool:${id}`)}
             onToolOpenChange={(id, open) => input.disclosure.set(`${row().group.key}:tool:${id}`, open)}
             fileOpen={(path) =>
-              input.disclosure.value(`patch:${path}`) ?? input.timelineDetail?.().edit.details === "expanded"
+              input.disclosure.value(`patch:${path}`) ?? (!!input.timelineDetail && diffOpens(input.timelineDetail()))
             }
             onFileOpenChange={(path, open) => input.disclosure.set(`patch:${path}`, open)}
             open={input.disclosure.value(key()) === true}
@@ -422,23 +528,95 @@ export function createSessionTimelineRowRenderer(input: {
         return Option.getOrUndefined(decodeMetadataFile(files[0]))?.file
       })
 
+      // Direct changes and a script's changes in the order they happened.
+      const runs = createMemo(() => {
+        const group = row().group
+
+        if (group.type !== "file") return []
+        const contents = indexGroupContents(group.refs)
+
+        return fileRuns(
+          group.refs.flatMap<Extract<SessionMessageAssistant["content"][number], { type: "tool" }> | FileFact>(
+            (ref) => {
+              const content = contents.get(ref.messageID)?.get(ref.partID)
+
+              if (content?.type === "tool") return [content]
+              const message = input.projection.messageByID().get(ref.messageID)
+
+              const file =
+                message?.type === "assistant" ? scriptFileFact(message.content, ref.messageID, ref.partID) : undefined
+
+              return file ? [file] : []
+            },
+          ),
+        )
+      })
+
       return (
-        <SessionFileToolGroup
-          tools={tools()}
-          fileOpen={(path) => {
-            const open = input.disclosure.value(`${row().group.key}:file:${path}`)
+        <Show
+          when={runs().some((run) => run.type === "script")}
+          fallback={
+            <SessionFileToolGroup
+              tools={tools()}
+              fileOpen={(path) => {
+                const open = input.disclosure.value(`${row().group.key}:file:${path}`)
 
-            if (open !== undefined) return open
+                if (open !== undefined) return open
 
-            if (input.timelineDetail) return input.timelineDetail().edit.details === "expanded"
+                if (input.timelineDetail) return diffOpens(input.timelineDetail())
 
-            if (tools()[0]?.name !== "edit" || path !== firstPath()) return false
+                if (tools()[0]?.name !== "edit" || path !== firstPath()) return false
 
-            return input.disclosure.value(row().group.key) ?? input.editToolDefaultOpen()
-          }}
-          onFileOpenChange={(path, open) => input.disclosure.set(`${row().group.key}:file:${path}`, open)}
-          onSizeChange={onSizeChange}
-        />
+                return input.disclosure.value(row().group.key) ?? input.editToolDefaultOpen()
+              }}
+              onFileOpenChange={(path, open) => input.disclosure.set(`${row().group.key}:file:${path}`, open)}
+              onSizeChange={onSizeChange}
+            />
+          }
+        >
+          <FileChangeRuns
+            runs={runs()}
+            render={ToolRegistry.render("patch") ?? GenericTool}
+            tools={(run) => (
+              <SessionFileToolGroup
+                tools={run()}
+                fileOpen={(path) => {
+                  const open = input.disclosure.value(
+                    `${runDisclosureKey(row().group.key, run(), tools()[0])}:file:${path}`,
+                  )
+
+                  if (open !== undefined) return open
+
+                  if (input.timelineDetail) return diffOpens(input.timelineDetail())
+
+                  if (run()[0]?.name !== "edit" || path !== firstPath()) return false
+
+                  return (
+                    input.disclosure.value(runDisclosureKey(row().group.key, run(), tools()[0])) ??
+                    input.editToolDefaultOpen()
+                  )
+                }}
+                onFileOpenChange={(path, open) =>
+                  input.disclosure.set(`${runDisclosureKey(row().group.key, run(), tools()[0])}:file:${path}`, open)
+                }
+                onSizeChange={onSizeChange}
+              />
+            )}
+            fileOpen={(path) => {
+              const open = input.disclosure.value(`${row().group.key}:file:${path}`)
+
+              if (open !== undefined) return open
+
+              if (input.timelineDetail) return diffOpens(input.timelineDetail())
+
+              if (tools()[0]?.name !== "edit" || path !== firstPath()) return false
+
+              return input.disclosure.value(row().group.key) ?? input.editToolDefaultOpen()
+            }}
+            onFileOpenChange={(path, open) => input.disclosure.set(`${row().group.key}:file:${path}`, open)}
+            onSizeChange={onSizeChange}
+          />
+        </Show>
       )
     }
 
@@ -509,6 +687,7 @@ export function createSessionTimelineRowRenderer(input: {
                 content={content()}
                 contentID={ref()!.partID}
                 showAssistantCopyPartID={copyContentID(row().userMessageID)}
+                keepCopyVisible={latestCopyTurn() === row().userMessageID}
                 turnDurationMs={duration(row().userMessageID)}
                 turnTokensPerSecond={turnTokensPerSecond()}
                 sources={turnSourcesValue()}
@@ -528,20 +707,7 @@ export function createSessionTimelineRowRenderer(input: {
   function contentDefaultOpen(item: SessionMessageAssistant["content"][number]) {
     if (item.type === "tool" && item.name === "execute") return true
 
-    if (input.timelineDetail) {
-      const category = timelineCategory(item)
-
-      if (
-        category &&
-        input.timelineDetail()[category].placement === "hidden" &&
-        item.type === "tool" &&
-        currentToolFailed(item)
-      )
-        return true
-
-      if (category === "shell" || category === "edit" || category === "thinking")
-        return input.timelineDetail()[category].details === "expanded"
-    }
+    if (input.timelineDetail) return placeContent(item, input.timelineDetail(), "current").opens
 
     if (item.type === "reasoning") return input.reasoningMode() === "full"
 
@@ -614,13 +780,26 @@ export function createSessionTimelineRowRenderer(input: {
       }
     }
 
+    if (source === "codemode") {
+      const state = message.metadata?.state
+      const outcome: Outcome = state === "error" || state === "cancelled" ? state : "completed"
+      const jobID = message.metadata?.jobID
+
+      return {
+        label: i18n.t(outcomeNoticeKey(outcome), { actor: "Script" }),
+        data: Predicate.isString(jobID) ? jobID : undefined,
+        outcome,
+        icon: outcomeNoticeIcon(outcome),
+      }
+    }
+
     return { label: message.description ?? message.text }
   }
 
   const Frame = (props: { row: FramedTimelineRow; grow?: boolean; children: JSX.Element }) => (
     <div
       ref={(el) => {
-        if (props.grow) growIn(el)
+        if (props.grow) growIn(el, () => grown(props.row.userMessageID))
       }}
       id={Predicate.isTagged(props.row, "UserMessage") ? input.anchor?.(props.row.userMessageID) : undefined}
       data-message-id={props.row.userMessageID}
@@ -629,8 +808,14 @@ export function createSessionTimelineRowRenderer(input: {
       classList={{
         "min-w-0 w-full max-w-full": true,
         "md:max-w-session md:mx-auto": input.centered?.(),
-        "pt-2": Predicate.isTagged(props.row, "AssistantPart") && props.row.spacing === "tool",
-        "pt-4": Predicate.isTagged(props.row, "AssistantPart") && props.row.spacing === "content",
+        // Blocks stand a step further apart than a script stands from its own changes.
+        "pt-2":
+          Predicate.isTagged(props.row, "AssistantPart") &&
+          props.row.spacing === "tool" &&
+          TimelineRow.scriptChanges(props.row),
+        "pt-4":
+          Predicate.isTagged(props.row, "AssistantPart") &&
+          (props.row.spacing === "content" || (props.row.spacing === "tool" && !TimelineRow.scriptChanges(props.row))),
         "pt-6": Predicate.isTagged(props.row, "Error"),
       }}
     >
@@ -671,6 +856,25 @@ export function createSessionTimelineRowRenderer(input: {
       const match = data.store.provider?.all?.get(value.model.providerID)
       const variantOnly = value.previous?.providerID === value.model.providerID && value.previous.id === value.model.id
       const variant = value.model.variant ?? "default"
+
+      // A model's faster and slower speeds are models of their own ("gpt-5.5-fast"), so moving between them is a
+      // change of speed.
+      const info = match?.models?.[value.model.id]
+      const before = value.previous?.providerID === value.model.providerID && match?.models?.[value.previous.id]
+
+      if (
+        info &&
+        before &&
+        !variantOnly &&
+        (before.speed?.base ?? value.previous?.id) === (info.speed?.base ?? value.model.id)
+      )
+        return {
+          providerID: value.model.providerID,
+          variant: undefined,
+          label: info.speed
+            ? i18n.t("ui.sessionTimeline.notice.speedSwitched", { speed: info.speed.id })
+            : i18n.t("ui.sessionTimeline.notice.speedStandard"),
+        }
 
       return {
         providerID: value.model.providerID,
@@ -966,7 +1170,7 @@ export function createSessionTimelineRowRenderer(input: {
     )
   }
 
-  // A run's messages sit as close as the iOS app's (4 px); the gap springs open as a message leaves.
+  // A run's messages sit as close as the iOS app's (4 px); the gap springs as a message joins or leaves.
   function TurnGap(props: { messageID: string }) {
     let element: HTMLDivElement | undefined
     const joined = run(props.messageID)
@@ -977,7 +1181,7 @@ export function createSessionTimelineRowRenderer(input: {
         el.style.height = `${value.height}px`
       },
       // Closing up as a message joins is instant; the joining message grows in instead.
-      { ...userRunSpring, snap: () => !!joined()?.above },
+      { ...userRunSpring, snap: () => !!joined()?.above && runSnaps() },
     )
 
     return (
@@ -1012,7 +1216,6 @@ export function createSessionTimelineRowRenderer(input: {
       })
 
       const context = createMemo(() => input.projection.userContextByID().get(current().userMessageID))
-      const previous = createMemo(() => input.projection.previousSelectionByID().get(current().userMessageID))
       const joined = run(current().userMessageID)
       const grow = arriving(current().userMessageID)
 
@@ -1023,7 +1226,11 @@ export function createSessionTimelineRowRenderer(input: {
               const presentation = () => input.presentation(message())
 
               return (
-                <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
+                <div
+                  data-slot="session-turn-message-container"
+                  class={`w-full ${padding()}`}
+                  {...hoverZone(message().id)}
+                >
                   <div data-slot="session-turn-message-content" aria-live="off">
                     <SessionUserMessage
                       sessionID={input.sessionID()}
@@ -1034,9 +1241,16 @@ export function createSessionTimelineRowRenderer(input: {
                       voice={presentation()?.voice}
                       historicalAgent={context()?.agent ?? ""}
                       historicalModel={context()?.model ?? { id: "", providerID: "" }}
-                      previousSelection={previous()}
                       actions={input.actions}
                       run={joined()}
+                      latest={latestSent() === message().id}
+                      runSnaps={runSnaps}
+                      runHovered={runHovered(message().id)}
+                      onMenuOpenChange={(open) =>
+                        setMenuMessage((current) =>
+                          open ? message().id : current === message().id ? undefined : current,
+                        )
+                      }
                       fold={input.foldUserMessages?.()}
                       expanded={input.disclosure.value(`user-expanded:${message().id}`)}
                       onExpandedChange={(open) => input.disclosure.set(`user-expanded:${message().id}`, open)}
@@ -1139,9 +1353,7 @@ export function createSessionTimelineRowRenderer(input: {
       return (
         <Frame row={current()}>
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
-            <div data-slot="session-turn-assistant-content" aria-hidden={phase(current().userMessageID).live}>
-              {content}
-            </div>
+            <div data-slot="session-turn-assistant-content">{content}</div>
           </div>
         </Frame>
       )
@@ -1343,11 +1555,23 @@ export function createSessionTimelineRowRenderer(input: {
     )
   }
 
+  // Where each script's Output row goes, from the rows: after its changes when they are drawn right after it.
+  const scriptOutput = createMemo(() =>
+    scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), data.flag("full_codemode")),
+  )
+
+  const scriptPlacement: ScriptOutputPlacement = {
+    afterChanges: (partID) => scriptOutput().afterChanges.has(partID),
+    outputAfter: (fileID) => scriptOutput().outputAfter.get(fileID),
+  }
+
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
     return (
-      <Show when={TimelineRow.key(props.row())} keyed>
-        {(_key) => render(props.row, props.onSizeChange)}
-      </Show>
+      <ScriptOutputProvider value={scriptPlacement}>
+        <Show when={TimelineRow.key(props.row())} keyed>
+          {(_key) => render(props.row, props.onSizeChange)}
+        </Show>
+      </ScriptOutputProvider>
     )
   }
 
@@ -1383,38 +1607,88 @@ function outcomeNoticeKey(state: string | undefined) {
   return "ui.sessionTimeline.notice.finished"
 }
 
-/** Grows a row from nothing to its natural height, clipping its content on the way. Rows below follow its edge. */
-function growIn(el: HTMLElement) {
-  if (prefersReducedMotion()) return
-  const spring = Spring.fromDuration(0, { duration: 0.2, bounce: 0 })
-  const content = el.firstElementChild
+/**
+ * Grows a row from nothing to its natural height while its bubble fades in; rows below follow its edge. A pending
+ * steer's meta line stays in view: a steer that starts a pending run shows its line once the row has settled, and one
+ * that joins a pending run carries the run's line down along the growing edge while the bubble fades into the space.
+ */
+function growIn(el: HTMLElement, onDone: () => void) {
+  if (prefersReducedMotion()) return onDone()
+  const height = Spring.fromDuration(0, { duration: 0.2, bounce: 0 })
+  const opacity = Spring.fromDuration(0, { duration: 0.3, bounce: 0 }).set(1)
+  const content = el.firstElementChild instanceof HTMLElement ? el.firstElementChild : undefined
+  // The row's children mount after its ref runs, so the whole row starts hidden and hands its fade to the bubble on the
+  // first frame.
+  let faded = content ? [content] : []
+  let meta: HTMLElement | undefined
+  let carried = false
   let natural = 0
+  let line = 0
   el.style.height = "0px"
-  el.style.overflow = "clip"
   el.toggleAttribute("data-timeline-grow", true)
+  faded.forEach((element) => (element.style.opacity = "0"))
 
   const remove = frameLoop.addMeasured(
     () => {
-      natural = content instanceof HTMLElement ? content.offsetHeight : 0
+      if (content && !meta) {
+        meta = content.querySelector<HTMLElement>('[data-slot="user-message-copy-wrapper"]') ?? undefined
+
+        const bubbles = [
+          ...content.querySelectorAll<HTMLElement>(
+            '[data-slot="user-message-attachments"], [data-slot="user-message-body"]',
+          ),
+        ]
+
+        if (meta && bubbles.length > 0) {
+          carried = !!content.querySelector('[data-component="user-message"][data-pending][data-run-above]')
+
+          if (!carried) meta.style.visibility = "hidden"
+          content.style.opacity = ""
+          faded = bubbles
+        }
+      }
+
+      natural = content ? content.offsetHeight : 0
+      line = meta ? meta.offsetHeight + parseFloat(getComputedStyle(meta).marginTop) : 0
     },
     (dt) => {
       if (!el.isConnected) return true
-      spring.set(natural)
-      const height = spring.step(dt)
 
-      if (!spring.resting) {
-        el.style.height = `${height}px`
+      height.set(natural)
+      const value = height.step(dt)
+      const progress = natural > 0 ? value / natural : 1
+      const shown = Math.min(1, Math.max(0, opacity.step(dt)))
+
+      // A carried line passes over the bubble's place, so the bubble shows only as the line clears it.
+      faded.forEach((element) => (element.style.opacity = `${carried ? shown * progress : shown}`))
+
+      // The line starts exactly where the run's line just was, just above this row, and settles below the bubble.
+      if (meta && carried) meta.style.transform = `translateY(${-(natural - line + 8) * (1 - progress)}px)`
+
+      if (!height.resting || !opacity.resting) {
+        el.style.height = height.resting ? "" : `${value}px`
 
         return true
       }
 
       el.style.height = ""
-      el.style.overflow = ""
+      faded.forEach((element) => (element.style.opacity = ""))
+
+      if (meta) {
+        meta.style.visibility = ""
+        meta.style.transform = ""
+      }
+
       el.toggleAttribute("data-timeline-grow", false)
+      onDone()
 
       return false
     },
   )
 
-  onCleanup(remove)
+  // A row that unmounts mid-grow, as the virtualizer recycles it, ends its grow too; a second report is a no-op.
+  onCleanup(() => {
+    remove()
+    onDone()
+  })
 }

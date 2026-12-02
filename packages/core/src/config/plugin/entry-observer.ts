@@ -5,26 +5,29 @@ import type { Entry } from "@opencode/schema/config"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Effect, PubSub, Stream } from "effect"
 import path from "path"
+import { isDeepStrictEqual } from "node:util"
 import { Config } from "../../config.js"
 
-/**
- * Runs `reload` on every `config.updated`. The returned `entries` always reads the current config, so a reload that
- * runs before the event arrives already sees the change.
- */
 export const observe = Effect.fnUntraced(function* (
   config: Config.Interface,
   event: EventDomain,
   reload: Effect.Effect<void>,
+  select?: (entries: readonly Entry[]) => unknown,
 ) {
+  const loaded = { entries: yield* config.entries() }
+  const refresh = Effect.gen(function* () {
+    const entries = yield* config.entries()
+    const changed = !select || !isDeepStrictEqual(select(loaded.entries), select(entries))
+    loaded.entries = entries
+    if (changed) yield* reload
+  })
   yield* event.subscribe({ types: ["config.updated"] }).pipe(
-    Stream.runForEach(() => reload),
+    Stream.runForEach(() => refresh),
     Effect.forkScoped({ startImmediately: true }),
   )
-  return {
-    get entries() {
-      return config.snapshot()
-    },
-  }
+  // Close the race between the first read and establishing the subscription.
+  loaded.entries = yield* config.entries()
+  return loaded
 })
 
 /**

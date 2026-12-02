@@ -17,6 +17,7 @@ export const iconNames = [
   "powershell",
   "react",
   "sublime-text",
+  "windows-terminal",
 ] as const
 
 export type IconName = (typeof iconNames)[number]
