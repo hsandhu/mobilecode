@@ -11,9 +11,9 @@ No Apple secrets are required while builds are unsigned. macOS auto-update is in
 
 ## Create a release
 
-Open **Actions → Release macOS → Run workflow**, choose `dev`, and choose whether to publish immediately. The workflow reads the version from `packages/desktop/package.json` and creates the matching tag. For example, version `2.2.5` produces `v2.2.5`. If an unpublished tag or draft release already exists for that version, a manual run safely moves the tag to the selected commit. Published release tags remain immutable.
+Open **Actions → Release macOS → Run workflow**, choose `dev`, and choose whether to publish immediately. The workflow reads the version from root `package.json` and creates the matching tag. For example, version `2.6.1` produces `v2.6.1`. If an unpublished tag or draft release already exists for that version, a manual run safely moves the tag to the selected commit. Published release tags remain immutable.
 
-Pushing a `v*` tag is also supported and creates a draft release for review, but the tag version must match `packages/desktop/package.json`.
+Pushing a `v*` tag is also supported and creates a draft release for review, but the tag version must match root `package.json`.
 
 ## Sync from OpenCode
 
@@ -29,11 +29,10 @@ Keep upstream's internal `@opencode/*` workspace package names, `OPENCODE_*` env
 
 Upstream adds and changes workflows under `.github/workflows/`. MobileCode keeps only `release-macos.yml`, so delete any new upstream workflow files during the merge (`git rm`), and resolve modify/delete conflicts on removed workflows by keeping them deleted.
 
-After resolving any branded-file conflicts, verify from `packages/desktop`:
+After resolving any conflicts, verify device-preview tests from `packages/core`:
 
 ```sh
-bun test electron-builder.config.test.ts
-bun typecheck
+bun test test/device-build.test.ts test/device-preview.test.ts test/tool-device-run.test.ts
 ```
 
 For a local unsigned release build, run `bun run build:macos` from the repository root.

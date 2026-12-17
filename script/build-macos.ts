@@ -109,15 +109,15 @@ step("Checking tools")
 const node = ensureNode()
 console.log(`  node ${node}, bun ${Bun.version}, channel ${channel}, arch ${arch}`)
 
-// The CLI build calls its release channel "latest"; the desktop build maps that to the prod identity.
+// The CLI build calls its release channel "latest"; the desktop build maps that to the stable identity.
+const version = process.env["OPENCODE_VERSION"] ?? (await Bun.file(path.join(root, "package.json")).json()).version
+const targetTriple = arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin"
+const buildChannel = channel === "prod" ? "stable" : channel
+const appName = channel === "prod" ? "MobileCode" : "MobileCode Dev"
+const bundleId = channel === "prod" ? "dev.mobilecode.desktop" : `dev.mobilecode.desktop.${channel}`
 process.env["OPENCODE_CHANNEL"] = channel === "prod" ? "latest" : channel
 process.env["OPENCODE_TARGET"] = `darwin-${arch}`
-process.env["OPENCODE_VERSION"] ??= (await Bun.file(path.join(desktop, "package.json")).json()).version
-process.env["MOBILECODE_UPDATER_ENABLED"] = args.includes("--sign") ? "true" : "false"
-if (!args.includes("--sign")) {
-  // Ad-hoc signing only. Gatekeeper will ask on first launch.
-  process.env["CSC_IDENTITY_AUTO_DISCOVERY"] = "false"
-}
+process.env["OPENCODE_VERSION"] = version
 
 if (!args.includes("--skip-install")) {
   step("Installing dependencies")
@@ -125,24 +125,46 @@ if (!args.includes("--skip-install")) {
 }
 
 step("Building the bundled CLI")
-await $`bun run build`.cwd(path.join(root, "packages", "cli"))
+await $`bun run build --skip-web-ui`.cwd(path.join(root, "packages", "cli"))
 
-step("Building the app bundle")
-await $`bun run build`.cwd(desktop)
+step("Building the Rune app bundle")
+const dist = path.join(desktop, "dist")
+await $`mkdir -p ${dist}`
+await $`apps/desktop/scripts/set-crate-version.sh ${desktop} ${version}`.cwd(desktop)
+await $`apps/desktop/scripts/build-app.sh ${dist}`.cwd(desktop).env({
+  ...process.env,
+  OPENCODE_RUNE_VERSION: version,
+  OPENCODE_RUNE_BUILD_CHANNEL: buildChannel,
+  OPENCODE_RUNE_TARGET: targetTriple,
+  OPENCODE_RUNE_PROFILE: "release",
+  OPENCODE_RUNE_BUNDLE_CLI: "0",
+  OPENCODE_RUNE_APP_NAME: appName,
+  OPENCODE_RUNE_EXECUTABLE: appName,
+  OPENCODE_RUNE_BUNDLE_ID: bundleId,
+  OPENCODE_RUNE_URL_SCHEME: "mobilecode",
+  OPENCODE_RUNE_SQUIRREL_BRIDGE: "0",
+})
 
-step("Packaging for macOS")
-await $`bun x electron-builder --mac --${arch} --publish never --config electron-builder.config.ts`.cwd(desktop)
+const bundle = path.join(dist, `${appName}.app`)
+const cliBin = path.join(root, "packages", "cli", "dist", `cli-darwin-${arch}`, "bin", "opencode")
+const bundledCli = path.join(bundle, "Contents", "Resources", "opencode-cli")
+await $`cp ${cliBin} ${bundledCli} && chmod +x ${bundledCli}`
+await Bun.write(path.join(bundle, "Contents", "Resources", "opencode-cli.version"), `${version}\n`)
+await $`codesign --force --deep --sign - ${bundle}`
+await $`codesign --verify --deep --strict ${bundle}`
+
+step("Packaging DMG for macOS")
+const stage = path.join(dist, "dmg-stage")
+const dmg = path.join(dist, `mobilecode-desktop-mac-${arch}.dmg`)
+await $`rm -rf ${stage} ${dmg} && mkdir -p ${stage}`
+await $`cp -R ${bundle} ${path.join(stage, `${appName}.app`)}`
+await $`ln -s /Applications ${path.join(stage, "Applications")}`
+await $`hdiutil create -volname ${appName} -srcfolder ${stage} -ov -format UDZO ${dmg}`
+await $`rm -rf ${stage}`
 
 step("Done")
-const dist = path.join(desktop, "dist")
-for (const entry of readdirSync(dist).sort()) {
-  if (entry.endsWith(".dmg") || entry.endsWith(".zip")) console.log(`  ${path.join(dist, entry)}`)
-}
-const bundle = readdirSync(dist)
-  .filter((entry) => entry.startsWith("mac"))
-  .flatMap((entry) => readdirSync(path.join(dist, entry)).map((app) => path.join(dist, entry, app)))
-  .find((entry) => entry.endsWith(".app"))
-if (bundle) console.log(`  ${bundle}`)
+console.log(`  ${dmg}`)
+console.log(`  ${bundle}`)
 if (!args.includes("--sign")) {
   console.log("\n  This build is unsigned. On first launch, right-click the app and choose Open.")
 }

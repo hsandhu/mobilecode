@@ -4,17 +4,15 @@ name: Release macOS
 # This is the only workflow MobileCode runs; upstream's CI, release and triage workflows are removed.
 #
 # Two ways to run it:
-#   - Push a tag matching packages/desktop/package.json.
+#   - Push a tag matching root package.json.
 #   - Run it manually. The workflow reads that version and creates the matching tag.
 #
 # The release is created as a draft so it can be reviewed, then published from the GitHub UI
-# (or pass publish=true). Only the DMG is attached. The zip, blockmaps and latest-mac.yml that
-# electron-builder can produce exist for the in-app updater, so attach them again once it is enabled.
+# (or pass publish=true). Only the DMG is attached.
 #
-# Builds are intentionally unsigned for now. electron-builder.config.ts ad-hoc seals the bundle so
-# a downloaded copy is not reported as "damaged"; the first launch is refused, and the user allows
-# it under System Settings > Privacy & Security > Open Anyway. The in-app updater stays disabled
-# until builds are signed with a Developer ID and notarized.
+# Builds are intentionally unsigned for now. build-app.sh ad-hoc seals the bundle so a
+# downloaded copy is not reported as "damaged"; the first launch is refused, and the user
+# allows it under System Settings > Privacy & Security > Open Anyway.
 
 on:
   push:
@@ -40,11 +38,10 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 120
     env:
-      # "latest" is the release channel for the CLI build and maps to the prod desktop identity.
+      # "latest" is the release channel for the CLI build and maps to the stable desktop identity.
       OPENCODE_CHANNEL: latest
       OPENCODE_TARGET: darwin-arm64
-      MOBILECODE_UPDATER_ENABLED: "false"
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -54,7 +51,7 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          PACKAGE_VERSION="$(node -p "require('./packages/desktop/package.json').version")"
+          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
           if [ "${{ github.event_name }}" = "push" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
@@ -98,45 +95,61 @@ jobs:
           fi
           git checkout --detach "$TAG"
 
-      # Also sets up Node 24, which electron-builder needs.
       - uses: ./.github/actions/setup-bun
         with:
           install-flags: --os=darwin --cpu=arm64
 
-      - name: Test desktop
+      - name: Install Rust toolchain
         working-directory: packages/desktop
-        run: bun test
-
-      - name: Typecheck desktop
-        working-directory: packages/desktop
-        run: bun typecheck
+        run: rustup toolchain install
 
       - name: Test device preview
         working-directory: packages/core
         run: bun test test/device-build.test.ts test/device-preview.test.ts test/tool-device-run.test.ts
 
-      - name: Test device pane
-        working-directory: packages/gui-plugins
-        run: bun test src/device
-
       - name: Build CLI
         working-directory: packages/cli
-        run: bun run build && rm -rf dist/.bun
+        run: bun run build --skip-web-ui && rm -rf dist/.bun
         env:
           OPENCODE_VERSION: ${{ steps.version.outputs.version }}
 
       - name: Build desktop
         working-directory: packages/desktop
-        run: bun run build
         env:
-          NODE_OPTIONS: --max-old-space-size=4096
           OPENCODE_VERSION: ${{ steps.version.outputs.version }}
+          OPENCODE_RUNE_VERSION: ${{ steps.version.outputs.version }}
+          OPENCODE_RUNE_BUILD_CHANNEL: stable
+          OPENCODE_RUNE_TARGET: aarch64-apple-darwin
+          OPENCODE_RUNE_PROFILE: release
+          OPENCODE_RUNE_BUNDLE_CLI: "0"
+          OPENCODE_RUNE_APP_NAME: MobileCode
+          OPENCODE_RUNE_EXECUTABLE: MobileCode
+          OPENCODE_RUNE_BUNDLE_ID: dev.mobilecode.desktop
+          OPENCODE_RUNE_URL_SCHEME: mobilecode
+          OPENCODE_RUNE_SQUIRREL_BRIDGE: "0"
+        run: |
+          set -euo pipefail
+          apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+          mkdir -p "$RUNNER_TEMP/app" dist
+          apps/desktop/scripts/build-app.sh "$RUNNER_TEMP/app"
+          APP="$RUNNER_TEMP/app/MobileCode.app"
+          cp ../../packages/cli/dist/cli-darwin-arm64/bin/opencode "$APP/Contents/Resources/opencode-cli"
+          chmod +x "$APP/Contents/Resources/opencode-cli"
+          printf '%s\n' "$OPENCODE_RUNE_VERSION" > "$APP/Contents/Resources/opencode-cli.version"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          OPENCODE_RUNE_SMOKE_HEADLESS=1 apps/desktop/scripts/smoke-app.sh "$APP"
 
       - name: Package
         working-directory: packages/desktop
-        run: bunx electron-builder --mac dmg --arm64 --publish never --config electron-builder.config.ts
-        env:
-          OPENCODE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$STAGE" dist/mobilecode-desktop-mac-arm64.dmg
+          mkdir -p "$STAGE" dist
+          cp -R "$RUNNER_TEMP/app/MobileCode.app" "$STAGE/MobileCode.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "MobileCode" -srcfolder "$STAGE" -ov -format UDZO dist/mobilecode-desktop-mac-arm64.dmg
 
       - name: Attach the app to the release
         working-directory: packages/desktop
