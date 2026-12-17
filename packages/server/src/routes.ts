@@ -2,6 +2,8 @@ import { Database } from "@opencode/core/database/database"
 import { V1Migration } from "@opencode/core/database/v1-migration"
 import { App } from "@opencode/core/app"
 import { CodeModeApi } from "@opencode/core/codemode/api"
+import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { fetchLayer, httpClient, httpFetch } from "@opencode/util/effect/app-node-platform"
@@ -11,6 +13,7 @@ import { EventLogger } from "@opencode/core/event-logger"
 import { FileSystemSearch } from "@opencode/core/filesystem/search"
 import { Credential } from "@opencode/core/credential"
 import { DevicePreview } from "@opencode/core/device-preview"
+import { EnvSecret } from "@opencode/core/env-secret"
 import { Config } from "@opencode/core/config"
 import { PermissionSaved } from "@opencode/core/permission/saved"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
@@ -22,6 +25,7 @@ import { VideoGeneration } from "@opencode/core/video-generation"
 import { Worktree } from "@opencode/core/worktree"
 import { Session } from "@opencode/core/session"
 import { Instance } from "@opencode/core/instance/service"
+import { SessionAsset } from "@opencode/core/session/asset"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { ShellSelect } from "@opencode/core/shell/select"
@@ -47,10 +51,11 @@ import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
 import { PushWatcher } from "@opencode/core/push/watcher"
 import { Workspace } from "@opencode/core/workspace"
+import { Environments } from "@opencode/core/environments"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
-import { HttpEffect, HttpRouter } from "effect/http"
+import { HttpEffect, HttpRouter, UrlParams } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Context, Effect, Layer, Option } from "effect"
 import { Base64 } from "effect/encoding"
@@ -64,15 +69,20 @@ import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
 import { ServerPairing } from "./pairing"
+import { RemoteAccess } from "./remote-access"
 import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
 import { sessionLocationLayer } from "./middleware/session-location"
 import { ServerInfo } from "./server-info"
+import { REDACTED_URL_PARAMS } from "./request-tracing"
 import type { EmbeddedRoutesOptions, ServerOptions } from "./options"
 
 const applicationServiceNodes = [
   App.node,
   CodeModeApi.node,
+  ServerHandoff.node,
+  // Read by the persistent PTY handoff, which saves running Code Mode scripts before the server stops.
+  CodeModeSnapshotFile.node,
   Global.node,
   FSUtil.node,
   Database.node,
@@ -92,6 +102,7 @@ const applicationServiceNodes = [
   Session.node,
   Instance.node,
   SessionTransfer.node,
+  SessionAsset.node,
   InstructionEntry.node,
   SdkPlugins.node,
   PluginUpdate.node,
@@ -100,6 +111,7 @@ const applicationServiceNodes = [
   BrowserTunnelGateway.node,
   Credential.node,
   DevicePreview.node,
+  EnvSecret.node,
   WellKnown.node,
   ServerPairing.node,
   SpaceStore.node,
@@ -113,6 +125,8 @@ const applicationServiceNodes = [
   VideoGeneration.node,
   SessionSearchBuild.node,
   Workspace.node,
+  // Where the machine file routes find a workspace's files.
+  Environments.node,
   // The machine list: where a carrier hands over the workers dialing in from other computers.
   Machines.node,
   MachinesFlag.node,
@@ -189,7 +203,6 @@ function makeRoutes(
     Bus.node.replace(Bus.configured({ persist: options.events?.persist })),
     App.node.replace(App.configured(options.app)),
     ModelsDev.node.replace(ModelsDev.configured(options.models)),
-    PushList.node.replace(PushList.configured(options.experimental?.push)),
     httpFetch.replace(fetchLayer(options.fetch)),
     Watcher.node.replace(Watcher.configured({ enabled: options.fs?.filewatcher })),
     FileWatch.node.replace(FileWatch.configured({ enabled: options.fs?.filewatcher })),
@@ -256,11 +269,14 @@ function makeRoutes(
         Layer.provide(auth),
         HttpRouter.provideRequest(requestServices),
         Layer.merge(defectResponseLayer),
+        Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
         Layer.provideMerge(services),
         // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
         Layer.provideMerge(
           HttpRouter.layer.pipe(Layer.provide(Layer.succeed(HttpRouter.RouterConfig)({ maxParamLength: 512 }))),
         ),
+        // In the built context, so handlers served from it (workerd, embedders) redact credentials in logged URLs.
+        Layer.provideMerge(Layer.succeed(UrlParams.CurrentRedactedNames, REDACTED_URL_PARAMS)),
         Layer.tap((context) =>
           Effect.sync(() => {
             internal = Context.get(context, HttpRouter.HttpRouter)

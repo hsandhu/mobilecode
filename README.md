@@ -76,6 +76,8 @@ bun --cwd packages/desktop dev                                   # desktop app
 
 Run `bun typecheck` inside a package directory before sending changes. Tests run from package directories, for example `bun test` in `packages/core`.
 
+To build the native desktop app (Rune) from source, see [`packages/desktop`](./packages/desktop).
+
 ### Building the macOS app
 
 ```bash
