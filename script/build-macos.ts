@@ -136,7 +136,7 @@ await $`apps/desktop/scripts/build-app.sh ${dist}`.cwd(desktop).env({
   OPENCODE_RUNE_VERSION: version,
   OPENCODE_RUNE_BUILD_CHANNEL: buildChannel,
   OPENCODE_RUNE_TARGET: targetTriple,
-  OPENCODE_RUNE_PROFILE: "release",
+  OPENCODE_RUNE_PROFILE: "release-thin",
   OPENCODE_RUNE_BUNDLE_CLI: "0",
   OPENCODE_RUNE_APP_NAME: appName,
   OPENCODE_RUNE_EXECUTABLE: appName,

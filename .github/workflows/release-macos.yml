@@ -120,7 +120,7 @@ jobs:
           OPENCODE_RUNE_VERSION: ${{ steps.version.outputs.version }}
           OPENCODE_RUNE_BUILD_CHANNEL: stable
           OPENCODE_RUNE_TARGET: aarch64-apple-darwin
-          OPENCODE_RUNE_PROFILE: release
+          OPENCODE_RUNE_PROFILE: release-thin
           OPENCODE_RUNE_BUNDLE_CLI: "0"
           OPENCODE_RUNE_APP_NAME: MobileCode
           OPENCODE_RUNE_EXECUTABLE: MobileCode
